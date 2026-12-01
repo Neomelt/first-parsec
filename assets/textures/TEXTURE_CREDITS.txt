@@ -1,0 +1,12 @@
+Astronomical Texture Attributions
+=================================
+
+1. Milky Way 4K All-Sky Panorama (`milky_way_gaia_4k.png`)
+   - Source: NASA/Goddard Space Flight Center Scientific Visualization Studio (SVS 4851, Deep Star Maps 2020)
+   - Underlying data: ESA/Gaia/DPAC (Gaia DR2), Tycho-2, Hipparcos
+   - License: Public Domain
+
+2. Solar System Planetary & Lunar Maps (`planets/*.png`)
+   - Source: Solar System Scope Textures (https://www.solarsystemscope.com/textures/)
+   - Based on NASA elevation and imagery data (Blue Marble, LRO, MESSENGER, Magellan, Mars MOLA/Viking, Cassini, Voyager)
+   - License: Creative Commons Attribution 4.0 International (CC BY 4.0)
