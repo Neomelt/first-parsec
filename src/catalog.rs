@@ -5,8 +5,6 @@ use std::path::{Path, PathBuf};
 use bevy::prelude::*;
 use serde::Deserialize;
 
-pub const PC_TO_LY: f32 = 3.2615637;
-
 /// Compact binary record from `assets/data/hyg_full.bin` (all 119,615 real HYG v4.4 stars).
 #[derive(Debug, Clone, Copy)]
 pub struct FullStarSample {

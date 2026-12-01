@@ -3,19 +3,20 @@ use std::f32::consts::FRAC_PI_2;
 use bevy::{
     asset::RenderAssetUsages,
     camera::visibility::NoFrustumCulling,
+    math::DVec3,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
     window::PrimaryWindow,
 };
 
 use crate::{
-    camera::OrbitCamera,
+    camera::{OrbitCamera, UniverseStage, AU_IN_LY, PC_IN_LY},
     catalog::{
         bv_to_kelvin, equatorial_to_bevy, is_notable_landmark, kelvin_to_linear_rgb, LandmarkStar,
-        StarCatalog, StarData, PC_TO_LY,
+        StarCatalog, StarData,
     },
     materials::{MilkyWayMaterial, StarfieldMaterial},
-    system_view::ViewMode,
+    system_view::{HoveredBody, SelectedBody},
 };
 
 #[derive(Resource, Default)]
@@ -24,20 +25,16 @@ pub struct SelectedStar(pub Option<Entity>);
 #[derive(Resource, Default)]
 pub struct HoveredStar(pub Option<Entity>);
 
-/// Request emitted when double-clicking a star or zooming directly into it.
-#[derive(Resource, Default)]
-pub struct DiveIntoStarRequest(pub Option<Entity>);
-
 #[derive(Resource, Default)]
 struct LastStarClick(Option<(Entity, f64)>);
 
 #[derive(Resource)]
 pub struct StarMapSettings {
-    /// Tactical reference rings & axes (off by default for pure deep-space cinema).
+    /// Interstellar reference rings (1 pc, 10/25/50/100 ly) — off by default for pure deep space.
     pub show_grid: bool,
-    /// Subtle floating labels for famous real stars / planets.
+    /// Subtle floating labels for famous stars & visible planets.
     pub show_labels: bool,
-    /// Orbital lines inside Star System View.
+    /// Subtle Keplerian orbital ellipses when viewing planetary systems.
     pub show_orbits: bool,
 }
 
@@ -51,7 +48,6 @@ impl Default for StarMapSettings {
     }
 }
 
-/// Handle to the single GPU starfield material so System View can shift the skybox origin.
 #[derive(Resource)]
 pub struct StarfieldMaterialHandle(pub Handle<StarfieldMaterial>);
 
@@ -64,7 +60,6 @@ impl Plugin for StarfieldPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SelectedStar>()
             .init_resource::<HoveredStar>()
-            .init_resource::<DiveIntoStarRequest>()
             .init_resource::<LastStarClick>()
             .init_resource::<StarMapSettings>()
             .add_systems(Startup, spawn_real_universe)
@@ -72,10 +67,11 @@ impl Plugin for StarfieldPlugin {
                 Update,
                 (
                     toggle_settings_system,
-                    sync_skybox_to_camera_system,
-                    pick_star_system.run_if(in_state(ViewMode::Interstellar)),
-                    draw_interstellar_gizmos_system.run_if(in_state(ViewMode::Interstellar)),
-                ),
+                    sync_starfield_and_skybox_system,
+                    pick_star_system,
+                    draw_interstellar_gizmos_system,
+                )
+                    .in_set(UniverseStage::SyncRender),
             );
     }
 }
@@ -122,15 +118,17 @@ fn build_gpu_starfield_mesh(catalog: &StarCatalog) -> Mesh {
 
 fn spawn_real_universe(
     mut commands: Commands,
+    asset_server: Res<AssetServer>,
     catalog: Res<StarCatalog>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut milky_materials: ResMut<Assets<MilkyWayMaterial>>,
     mut star_materials: ResMut<Assets<StarfieldMaterial>>,
     mut selected: ResMut<SelectedStar>,
 ) {
-    // 1. Astronomically tilted procedural Milky Way galactic skybox
+    // 1. Real NASA SVS 4851 (ESA Gaia DR2) 4K J2000 Milky Way skybox
     let sky_mesh = meshes.add(Sphere::new(8500.0).mesh().ico(4).unwrap());
-    let sky_mat = milky_materials.add(MilkyWayMaterial::default());
+    let sky_tex: Handle<Image> = asset_server.load("textures/milky_way_gaia_4k.png");
+    let sky_mat = milky_materials.add(MilkyWayMaterial::new(sky_tex));
     commands.spawn((
         Mesh3d(sky_mesh),
         MeshMaterial3d(sky_mat),
@@ -186,28 +184,40 @@ fn spawn_real_universe(
     }
 }
 
-fn sync_skybox_to_camera_system(
-    cam_query: Query<&Transform, (With<OrbitCamera>, Without<MilkyWaySkybox>)>,
+fn sync_starfield_and_skybox_system(
+    cam_query: Query<(&Transform, &OrbitCamera), Without<MilkyWaySkybox>>,
     mut sky_query: Query<&mut Transform, With<MilkyWaySkybox>>,
+    sf_handle: Res<StarfieldMaterialHandle>,
+    mut sf_mats: ResMut<Assets<StarfieldMaterial>>,
 ) {
-    let Ok(cam_tf) = cam_query.single() else {
+    let Ok((cam_tf, orbit)) = cam_query.single() else {
         return;
     };
     if let Ok(mut sky_tf) = sky_query.single_mut() {
         sky_tf.translation = cam_tf.translation;
     }
+
+    if let Some(mut sf) = sf_mats.get_mut(&sf_handle.0) {
+        let cam_ly = orbit.camera_pos_ly();
+        sf.params.ly_to_gpu = orbit.ly_to_gpu() as f32;
+        sf.params.focus_ly_x = orbit.focus_ly.x as f32;
+        sf.params.focus_ly_y = orbit.focus_ly.y as f32;
+        sf.params.focus_ly_z = orbit.focus_ly.z as f32;
+        sf.params.cam_ly_x = cam_ly.x as f32;
+        sf.params.cam_ly_y = cam_ly.y as f32;
+        sf.params.cam_ly_z = cam_ly.z as f32;
+    }
 }
 
 fn toggle_settings_system(
     keys: Res<ButtonInput<KeyCode>>,
-    view_mode: Res<State<ViewMode>>,
     mut settings: ResMut<StarMapSettings>,
 ) {
     if keys.just_pressed(KeyCode::KeyG) {
-        match view_mode.get() {
-            ViewMode::Interstellar => settings.show_grid = !settings.show_grid,
-            ViewMode::StarSystem => settings.show_orbits = !settings.show_orbits,
-        }
+        settings.show_grid = !settings.show_grid;
+    }
+    if keys.just_pressed(KeyCode::KeyO) {
+        settings.show_orbits = !settings.show_orbits;
     }
     if keys.just_pressed(KeyCode::KeyL) {
         settings.show_labels = !settings.show_labels;
@@ -220,11 +230,18 @@ fn pick_star_system(
     mouse_buttons: Res<ButtonInput<MouseButton>>,
     mut cam_query: Query<(&Camera, &GlobalTransform, &mut OrbitCamera)>,
     stars: Query<(Entity, &StarData)>,
+    hovered_body: Res<HoveredBody>,
+    mut selected_body: ResMut<SelectedBody>,
     mut hovered: ResMut<HoveredStar>,
     mut selected: ResMut<SelectedStar>,
     mut last_click: ResMut<LastStarClick>,
-    mut dive_req: ResMut<DiveIntoStarRequest>,
 ) {
+    // If cursor is hovering a closer planet/moon, let planet picking take precedence
+    if hovered_body.0.is_some() {
+        hovered.0 = None;
+        return;
+    }
+
     let Ok(window) = windows.single() else {
         return;
     };
@@ -236,15 +253,25 @@ fn pick_star_system(
         return;
     };
 
-    let cam_pos = cam_gt.translation();
+    let cam_ly = orbit.camera_pos_ly();
     let mut best: Option<(Entity, f32)> = None;
     let pick_radius_px = 18.0;
 
     for (entity, star) in &stars {
-        if let Ok(screen_pos) = camera.world_to_viewport(cam_gt, star.world_pos) {
+        let star_ly = star.world_pos.as_dvec3();
+        let rel_focus = star_ly - orbit.focus_ly;
+        let focus_dist_ly = rel_focus.length();
+        let gpu_pos = if focus_dist_ly > 1e-7 {
+            let gpu_dist = (focus_dist_ly * orbit.ly_to_gpu()).min(4200.0);
+            ((rel_focus / focus_dist_ly) * gpu_dist).as_vec3()
+        } else {
+            Vec3::ZERO
+        };
+
+        if let Ok(screen_pos) = camera.world_to_viewport(cam_gt, gpu_pos) {
             let screen_dist = screen_pos.distance(cursor_pos);
             if screen_dist <= pick_radius_px {
-                let cam_dist = cam_pos.distance(star.world_pos).max(0.1);
+                let cam_dist = cam_ly.distance(star_ly).max(0.001) as f32;
                 let score = screen_dist + (cam_dist.ln() * 1.1) + (star.absmag * 0.12);
                 if best.is_none_or(|(_, best_score)| score < best_score) {
                     best = Some((entity, score));
@@ -262,15 +289,18 @@ fn pick_star_system(
                 .0
                 .is_some_and(|(prev, t)| prev == hit && (now - t) < 0.42);
             selected.0 = Some(hit);
+            selected_body.0 = None;
+            orbit.tracking_body = None;
             if let Ok((_, star)) = stars.get(hit) {
-                // Single-click centers focus gently so scrolling immediately zooms right toward the clicked star!
-                orbit.target_focus = star.world_pos;
-            }
-            if is_double {
-                dive_req.0 = Some(hit);
-                last_click.0 = None;
-            } else {
-                last_click.0 = Some((hit, now));
+                orbit.target_focus_ly = star.world_pos.as_dvec3();
+                // Double-click glides smoothly right down into planetary-system scale (~18 AU)
+                // with ZERO orientation change or mode switch!
+                if is_double {
+                    orbit.target_radius_ly = 18.0 * AU_IN_LY;
+                    last_click.0 = None;
+                } else {
+                    last_click.0 = Some((hit, now));
+                }
             }
         }
     }
@@ -289,75 +319,72 @@ fn draw_interstellar_gizmos_system(
     };
 
     let plane_rot = Quat::from_rotation_x(FRAC_PI_2);
+    let ly_to_gpu = orbit.ly_to_gpu();
 
-    if settings.show_grid {
+    // Only draw galactic distance rings when zoomed to interstellar scale (> 0.05 ly)
+    if settings.show_grid && orbit.radius_ly > 0.05 {
+        let sol_gpu = orbit.world_ly_to_gpu(DVec3::ZERO);
+
         // First Parsec ring (3.2616 ly)
-        gizmos
-            .circle(
-                Isometry3d::new(Vec3::ZERO, plane_rot),
-                PC_TO_LY,
-                Color::srgba(0.28, 0.78, 0.95, 0.30),
-            )
-            .resolution(96);
+        let pc_r = (PC_IN_LY * ly_to_gpu) as f32;
+        if pc_r > 0.05 && pc_r < 3500.0 {
+            gizmos
+                .circle(
+                    Isometry3d::new(sol_gpu, plane_rot),
+                    pc_r,
+                    Color::srgba(0.28, 0.78, 0.95, 0.30),
+                )
+                .resolution(96);
+        }
 
         for &(r_ly, alpha) in &[
-            (10.0, 0.14),
+            (10.0_f64, 0.14_f32),
             (25.0, 0.12),
             (50.0, 0.10),
             (100.0, 0.08),
             (250.0, 0.06),
         ] {
-            gizmos
-                .circle(
-                    Isometry3d::new(Vec3::ZERO, plane_rot),
-                    r_ly,
-                    Color::srgba(0.45, 0.62, 0.80, alpha),
-                )
-                .resolution(128);
-        }
-
-        let axis_color = Color::srgba(0.35, 0.50, 0.68, 0.10);
-        gizmos.line(Vec3::new(-100.0, 0.0, 0.0), Vec3::new(100.0, 0.0, 0.0), axis_color);
-        gizmos.line(Vec3::new(0.0, 0.0, -100.0), Vec3::new(0.0, 0.0, 100.0), axis_color);
-    }
-
-    // Subtle hovered reticle
-    if let Some(h_entity) = hovered.0 {
-        if selected.0 != Some(h_entity) {
-            if let Ok(star) = stars.get(h_entity) {
-                let d = orbit.focus.distance(star.world_pos).max(orbit.radius);
-                let r = (d * 0.014).clamp(0.08, 6.0);
-                gizmos.circle(
-                    Isometry3d::new(star.world_pos, plane_rot),
-                    r,
-                    Color::srgba(0.78, 0.92, 1.0, 0.45),
-                );
+            let r_gpu = (r_ly * ly_to_gpu) as f32;
+            if r_gpu > 0.08 && r_gpu < 3500.0 {
+                gizmos
+                    .circle(
+                        Isometry3d::new(sol_gpu, plane_rot),
+                        r_gpu,
+                        Color::srgba(0.45, 0.62, 0.80, alpha),
+                    )
+                    .resolution(128);
             }
         }
     }
 
-    // Selected star subtle targeting ring (+ equatorial drop line only when grid is active)
-    if let Some(s_entity) = selected.0 {
-        if let Ok(star) = stars.get(s_entity) {
-            let d = orbit.focus.distance(star.world_pos).max(orbit.radius);
-            let r = (d * 0.011).clamp(0.06, 5.5);
-            gizmos
-                .circle(
-                    Isometry3d::new(star.world_pos, plane_rot),
-                    r,
-                    Color::srgba(0.42, 0.88, 1.0, 0.48),
-                )
-                .resolution(48);
+    // Reticles only shown when at interstellar scale (> 0.02 ly) so they don't clutter planetary close-ups
+    if orbit.radius_ly > 0.02 {
+        if let Some(h_entity) = hovered.0 {
+            if selected.0 != Some(h_entity) {
+                if let Ok(star) = stars.get(h_entity) {
+                    let pos_gpu = orbit.world_ly_to_gpu(star.world_pos.as_dvec3());
+                    if pos_gpu.length() < 3500.0 {
+                        gizmos.circle(
+                            Isometry3d::new(pos_gpu, plane_rot),
+                            0.14,
+                            Color::srgba(0.78, 0.92, 1.0, 0.45),
+                        );
+                    }
+                }
+            }
+        }
 
-            if settings.show_grid {
-                let foot = Vec3::new(star.world_pos.x, 0.0, star.world_pos.z);
-                gizmos.line(star.world_pos, foot, Color::srgba(0.35, 0.82, 1.0, 0.32));
-                if star.id != 0 {
-                    gizmos.line(
-                        Vec3::ZERO,
-                        star.world_pos,
-                        Color::srgba(0.95, 0.78, 0.38, 0.28),
-                    );
+        if let Some(s_entity) = selected.0 {
+            if let Ok(star) = stars.get(s_entity) {
+                let pos_gpu = orbit.world_ly_to_gpu(star.world_pos.as_dvec3());
+                if pos_gpu.length() < 3500.0 {
+                    gizmos
+                        .circle(
+                            Isometry3d::new(pos_gpu, plane_rot),
+                            0.18,
+                            Color::srgba(0.42, 0.88, 1.0, 0.48),
+                        )
+                        .resolution(48);
                 }
             }
         }

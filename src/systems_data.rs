@@ -1,6 +1,7 @@
 use bevy::prelude::*;
 
-/// Confirmed real planetary / companion body definition for Star System View.
+/// Confirmed real planetary / companion body definition (true astronomical AU & Earth-radii).
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct BodySpec {
     pub name: &'static str,
@@ -26,6 +27,7 @@ pub struct BodySpec {
     pub notes: &'static str,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct SystemBlueprint {
     pub summary: &'static str,

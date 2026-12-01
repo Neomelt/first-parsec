@@ -1,14 +1,11 @@
 use bevy::prelude::*;
 
 use crate::{
-    camera::OrbitCamera,
-    catalog::{LandmarkStar, StarCatalog, StarData, PC_TO_LY},
+    camera::{OrbitCamera, UniverseStage, AU_IN_LY, KM_IN_LY, PC_IN_LY},
+    catalog::{LandmarkStar, StarCatalog, StarData},
     starfield::{HoveredStar, SelectedStar, StarMapSettings},
-    system_view::{ActiveSystem, HoveredBody, OrbitingBody, SelectedBody, SystemTimeWarp, ViewMode},
+    system_view::{CelestialBody, HoveredBody, SelectedBody, UniverseTimeWarp},
 };
-
-#[derive(Component)]
-struct HeaderSubtitleText;
 
 #[derive(Component)]
 struct ScaleReadoutText;
@@ -18,9 +15,6 @@ struct TelemetryTitleText;
 
 #[derive(Component)]
 struct TelemetryBodyText;
-
-#[derive(Component)]
-struct ControlsHintText;
 
 #[derive(Component)]
 struct StarLabelNode {
@@ -38,18 +32,29 @@ impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, setup_hud)
             .add_systems(PostStartup, spawn_landmark_labels)
-            .add_systems(OnExit(ViewMode::StarSystem), cleanup_body_labels)
             .add_systems(
                 Update,
                 (
-                    update_header_and_controls_system,
+                    spawn_added_body_labels_system,
+                    update_scale_readout_system,
                     update_telemetry_panel_system,
                     update_landmark_labels_system,
-                    (spawn_added_body_labels_system, update_body_labels_system)
-                        .chain()
-                        .run_if(in_state(ViewMode::StarSystem)),
-                ),
+                    update_body_labels_system,
+                )
+                    .in_set(UniverseStage::SyncRender),
             );
+    }
+}
+
+fn format_cosmic_distance(dist_ly: f64) -> String {
+    if dist_ly >= 0.5 {
+        format!("{:.2} LY ({:.2} PC)", dist_ly, dist_ly / PC_IN_LY)
+    } else if dist_ly >= 100.0 * AU_IN_LY {
+        format!("{:.4} LY ({:.0} AU)", dist_ly, dist_ly / AU_IN_LY)
+    } else if dist_ly >= 0.01 * AU_IN_LY {
+        format!("{:.3} AU", dist_ly / AU_IN_LY)
+    } else {
+        format!("{:.0} KM", dist_ly / KM_IN_LY)
     }
 }
 
@@ -57,7 +62,7 @@ fn setup_hud(mut commands: Commands, catalog: Res<StarCatalog>) {
     let panel_bg = BackgroundColor(Color::srgba(0.02, 0.035, 0.065, 0.62));
     let panel_border = BorderColor::all(Color::srgba(0.32, 0.60, 0.82, 0.24));
 
-    // Top-left minimal header & scale readout
+    // Top-left minimal header & continuous 12-order-of-magnitude scale readout
     commands
         .spawn((
             Node {
@@ -84,7 +89,7 @@ fn setup_hud(mut commands: Commands, catalog: Res<StarCatalog>) {
             ));
             parent.spawn((
                 Text::new(format!(
-                    "HYG v4.4 | {} REAL STARS | MILKY WAY",
+                    "HYG v4.4 | {} REAL STARS | NASA GAIA 4K",
                     catalog.full_stars.len()
                 )),
                 TextFont {
@@ -92,10 +97,9 @@ fn setup_hud(mut commands: Commands, catalog: Res<StarCatalog>) {
                     ..default()
                 },
                 TextColor(Color::srgba(0.56, 0.72, 0.86, 0.82)),
-                HeaderSubtitleText,
             ));
             parent.spawn((
-                Text::new("CAM DIST: 18.0 LY (5.52 PC)"),
+                Text::new("DIST: 14.00 LY"),
                 TextFont {
                     font_size: FontSize::Px(11.5),
                     ..default()
@@ -143,7 +147,7 @@ fn setup_hud(mut commands: Commands, catalog: Res<StarCatalog>) {
             ));
         });
 
-    // Bottom-left compact controls legend (wraps cleanly on narrower windows)
+    // Bottom-left compact controls legend
     commands
         .spawn((
             Node {
@@ -151,7 +155,7 @@ fn setup_hud(mut commands: Commands, catalog: Res<StarCatalog>) {
                 bottom: Val::Px(14.0),
                 left: Val::Px(14.0),
                 right: Val::Px(14.0),
-                max_width: Val::Px(1120.0),
+                max_width: Val::Px(1180.0),
                 padding: UiRect::axes(Val::Px(12.0), Val::Px(7.0)),
                 border: UiRect::all(Val::Px(1.0)),
                 ..default()
@@ -161,13 +165,14 @@ fn setup_hud(mut commands: Commands, catalog: Res<StarCatalog>) {
         ))
         .with_children(|parent| {
             parent.spawn((
-                Text::new(""),
+                Text::new(
+                    "LMB: 360 Orbit | Q/E: Roll | RMB/WASD: Fly | Scroll: Continuous Zoom (12,000 km - 2,200 ly) | Click/DblClick: Focus & Glide | Tab: Landmark | Space & [/]: Time | O: Orbits | G: Grid | L: Labels | R: Sol",
+                ),
                 TextFont {
                     font_size: FontSize::Px(10.5),
                     ..default()
                 },
                 TextColor(Color::srgba(0.70, 0.80, 0.90, 0.82)),
-                ControlsHintText,
             ));
         });
 }
@@ -206,13 +211,13 @@ fn spawn_landmark_labels(
 
 fn spawn_added_body_labels_system(
     mut commands: Commands,
-    bodies: Query<(Entity, &OrbitingBody), Added<OrbitingBody>>,
+    bodies: Query<(Entity, &CelestialBody), Added<CelestialBody>>,
 ) {
     for (entity, body) in &bodies {
         let col = if body.is_companion_star {
             Color::srgba(1.0, 0.86, 0.56, 0.92)
         } else {
-            Color::srgba(0.76, 0.88, 0.98, 0.78)
+            Color::srgba(0.76, 0.88, 0.98, 0.80)
         };
         commands.spawn((
             Text::new(body.name.clone()),
@@ -235,105 +240,40 @@ fn spawn_added_body_labels_system(
     }
 }
 
-fn cleanup_body_labels(mut commands: Commands, labels: Query<Entity, With<BodyLabelNode>>) {
-    for e in &labels {
-        commands.entity(e).despawn();
-    }
-}
-
-fn update_header_and_controls_system(
-    view_mode: Res<State<ViewMode>>,
-    catalog: Res<StarCatalog>,
-    active_system: Res<ActiveSystem>,
-    time_warp: Res<SystemTimeWarp>,
+fn update_scale_readout_system(
+    time_warp: Res<UniverseTimeWarp>,
     cam_query: Query<&OrbitCamera>,
-    mut sub_q: Query<
-        &mut Text,
-        (
-            With<HeaderSubtitleText>,
-            Without<ScaleReadoutText>,
-            Without<ControlsHintText>,
-        ),
-    >,
-    mut scale_q: Query<
-        &mut Text,
-        (
-            With<ScaleReadoutText>,
-            Without<HeaderSubtitleText>,
-            Without<ControlsHintText>,
-        ),
-    >,
-    mut hint_q: Query<
-        &mut Text,
-        (
-            With<ControlsHintText>,
-            Without<HeaderSubtitleText>,
-            Without<ScaleReadoutText>,
-        ),
-    >,
+    mut scale_q: Query<&mut Text, With<ScaleReadoutText>>,
 ) {
     let Ok(orbit) = cam_query.single() else {
         return;
     };
+    let Ok(mut scale) = scale_q.single_mut() else {
+        return;
+    };
 
-    match view_mode.get() {
-        ViewMode::Interstellar => {
-            if let Ok(mut sub) = sub_q.single_mut() {
-                **sub = format!(
-                    "HYG v4.4 | {} REAL STARS | MILKY WAY",
-                    catalog.full_stars.len()
-                );
-            }
-            if let Ok(mut scale) = scale_q.single_mut() {
-                **scale = format!(
-                    "CAM DIST: {:.2} LY ({:.2} PC)  |  SOL OFFSET: {:.2} LY",
-                    orbit.radius,
-                    orbit.radius / PC_TO_LY,
-                    orbit.focus.length()
-                );
-            }
-            if let Ok(mut hint) = hint_q.single_mut() {
-                **hint = "LMB: Orbit | RMB/WASD: Pan | Scroll: Zoom | Click: Select | Enter: Dive In | F: Fly | Tab: Landmark | G: Grid | L: Labels | R: Sol".into();
-            }
-        }
-        ViewMode::StarSystem => {
-            if let Ok(mut sub) = sub_q.single_mut() {
-                **sub = format!(
-                    "SYSTEM VIEW | {} ({}) | {:.2} LY FROM SOL",
-                    active_system.star_name.to_uppercase(),
-                    active_system.star_spect,
-                    active_system.star_dist_ly
-                );
-            }
-            if let Ok(mut scale) = scale_q.single_mut() {
-                let warp_label = if time_warp.paused {
-                    "PAUSED".to_string()
-                } else if time_warp.years_per_sec >= 1.0 {
-                    format!("{:.1} YR/S", time_warp.years_per_sec)
-                } else {
-                    format!("{:.1} DAYS/S", time_warp.years_per_sec * 365.25)
-                };
-                **scale = format!(
-                    "EPOCH +{:.2} YR  |  TIME WARP: {}",
-                    time_warp.elapsed_years, warp_label
-                );
-            }
-            if let Ok(mut hint) = hint_q.single_mut() {
-                **hint = "LMB: Orbit | Scroll: Zoom | Click Planet | F: Follow | R: Star | Space: Pause | [/]: Warp | G: Orbits | L: Labels | Esc: Galaxy".into();
-            }
-        }
-    }
+    let warp_str = if time_warp.paused {
+        "PAUSED".to_string()
+    } else if time_warp.years_per_sec >= 1.0 {
+        format!("{:.1} YR/S", time_warp.years_per_sec)
+    } else {
+        format!("{:.1} D/S", time_warp.years_per_sec * 365.25)
+    };
+
+    **scale = format!(
+        "CAM DIST: {}  |  WARP: {}",
+        format_cosmic_distance(orbit.radius_ly),
+        warp_str
+    );
 }
 
 fn update_telemetry_panel_system(
-    view_mode: Res<State<ViewMode>>,
     hovered_star: Res<HoveredStar>,
     selected_star: Res<SelectedStar>,
     stars: Query<&StarData>,
-    active_system: Res<ActiveSystem>,
     hovered_body: Res<HoveredBody>,
     selected_body: Res<SelectedBody>,
-    bodies: Query<&OrbitingBody>,
+    bodies: Query<&CelestialBody>,
     cam_query: Query<&OrbitCamera>,
     mut title_q: Query<&mut Text, (With<TelemetryTitleText>, Without<TelemetryBodyText>)>,
     mut body_q: Query<&mut Text, (With<TelemetryBodyText>, Without<TelemetryTitleText>)>,
@@ -345,134 +285,125 @@ fn update_telemetry_panel_system(
         return;
     };
 
-    match view_mode.get() {
-        ViewMode::Interstellar => {
-            let target_entity = hovered_star.0.or(selected_star.0);
-            let Some(entity) = target_entity else {
-                return;
-            };
-            let Ok(star) = stars.get(entity) else {
-                return;
-            };
-
-            let status_tag =
-                if hovered_star.0 == Some(entity) && selected_star.0 != Some(entity) {
-                    " [HOVER]"
-                } else {
-                    ""
-                };
-            let con_suffix = if star.con.is_empty() {
-                String::new()
+    // Prefer hovered/selected planet or moon when active
+    if let Some(body_e) = hovered_body.0.or(selected_body.0) {
+        if let Ok(b) = bodies.get(body_e) {
+            let period_str = if b.period_years >= 1.0 {
+                format!("{:.2} yr", b.period_years)
             } else {
-                format!(" ({})", star.con)
+                format!("{:.2} days", b.period_years * 365.25)
             };
-            **title = format!("{}{}{}", star.name, con_suffix, status_tag);
-
-            let mut ids = Vec::new();
-            if !star.hip.is_empty() {
-                ids.push(format!("HIP {}", star.hip));
-            }
-            if !star.gl.is_empty() {
-                ids.push(star.gl.clone());
-            }
-            if !star.bf.is_empty() {
-                ids.push(star.bf.clone());
-            }
-            let id_line = if ids.is_empty() {
-                format!("HYG #{}", star.id)
-            } else {
-                ids.join(" | ")
-            };
-
-            let spect = if star.spect.is_empty() {
-                "Unknown"
-            } else {
-                star.spect.as_str()
-            };
-            let focus_dist = cam_query
+            let cam_dist = cam_query
                 .single()
-                .map(|o| o.focus.distance(star.world_pos))
-                .unwrap_or(star.dist_ly);
-            let lum_str = if star.lum >= 0.01 {
-                format!("{:.3} L_sun", star.lum)
-            } else {
-                format!("{:.2e} L_sun", star.lum)
-            };
+                .map(|o| format_cosmic_distance(o.camera_pos_ly().distance(b.world_pos_ly)))
+                .unwrap_or_default();
 
+            **title = format!("{} ({})", b.name, b.host_star_name);
             **body_text = format!(
-                "CATALOG : {id_line}\n\
-                 SPECTRAL: {spect}  (~{:.0} K, B-V {:.2})\n\
-                 DIST SOL: {:.3} ly  ({:.3} pc)\n\
-                 DIST FOC: {:.3} ly\n\
-                 LUMINOS : {lum_str}\n\
-                 ABS MAG : {:.2}  |  APP MAG: {:.2}\n\
-                 EQ (LY) : X {:+.2}  Y {:+.2}  Z {:+.2}\n\n\
-                 [ENTER] DIVE INTO STAR SYSTEM",
-                star.temp_kelvin,
-                star.ci,
-                star.dist_ly,
-                star.dist_pc,
-                focus_dist,
-                star.absmag,
-                star.mag,
-                star.equatorial_ly.x,
-                star.equatorial_ly.y,
-                star.equatorial_ly.z,
-            );
-        }
-        ViewMode::StarSystem => {
-            if let Some(body_e) = hovered_body.0.or(selected_body.0) {
-                if let Ok(b) = bodies.get(body_e) {
-                    let period_str = if b.period_years >= 1.0 {
-                        format!("{:.2} yr", b.period_years)
-                    } else {
-                        format!("{:.2} days", b.period_years * 365.25)
-                    };
-                    **title = b.name.clone();
-                    **body_text = format!(
-                        "CLASS   : {}\n\
-                         ORBIT A : {:.4} AU\n\
-                         ECCENT  : {:.3}\n\
-                         PERIOD  : {period_str}\n\
-                         RADIUS  : {:.2} R_earth\n\n\
-                         {}\n\n\
-                         [F] FOLLOW BODY  |  [ESC] GALAXY MAP",
-                        b.category, b.semi_major_au, b.eccentricity, b.radius_earth, b.notes
-                    );
-                    return;
-                }
-            }
-
-            **title = active_system.star_name.clone();
-            **body_text = format!(
-                "SPECTRAL: {}  (~{:.0} K)\n\
-                 DIST SOL: {:.2} ly\n\n\
+                "CLASS   : {}\n\
+                 ORBIT A : {:.5} AU\n\
+                 ECCENT  : {:.4}\n\
+                 PERIOD  : {period_str}\n\
+                 RADIUS  : {:.2} R_earth ({:.0} km)\n\
+                 CAM DIST: {cam_dist}\n\n\
                  {}\n\n\
-                 [ESC] RETURN TO 119k STAR GALAXY",
-                active_system.star_spect,
-                active_system.star_temp_k,
-                active_system.star_dist_ly,
-                active_system.summary,
+                 [DBL-CLICK / F] FLY CLOSE",
+                b.category,
+                b.semi_major_au,
+                b.eccentricity,
+                b.radius_earth,
+                b.radius_earth * 6371.0,
+                b.notes
             );
+            return;
         }
     }
+
+    let Some(entity) = hovered_star.0.or(selected_star.0) else {
+        return;
+    };
+    let Ok(star) = stars.get(entity) else {
+        return;
+    };
+
+    let status_tag = if hovered_star.0 == Some(entity) && selected_star.0 != Some(entity) {
+        " [HOVER]"
+    } else {
+        ""
+    };
+    let con_suffix = if star.con.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", star.con)
+    };
+    **title = format!("{}{}{}", star.name, con_suffix, status_tag);
+
+    let mut ids = Vec::new();
+    if !star.hip.is_empty() {
+        ids.push(format!("HIP {}", star.hip));
+    }
+    if !star.gl.is_empty() {
+        ids.push(star.gl.clone());
+    }
+    if !star.bf.is_empty() {
+        ids.push(star.bf.clone());
+    }
+    let id_line = if ids.is_empty() {
+        format!("HYG #{}", star.id)
+    } else {
+        ids.join(" | ")
+    };
+
+    let spect = if star.spect.is_empty() {
+        "Unknown"
+    } else {
+        star.spect.as_str()
+    };
+    let cam_dist = cam_query
+        .single()
+        .map(|o| format_cosmic_distance(o.camera_pos_ly().distance(star.world_pos.as_dvec3())))
+        .unwrap_or_default();
+    let lum_str = if star.lum >= 0.01 {
+        format!("{:.3} L_sun", star.lum)
+    } else {
+        format!("{:.2e} L_sun", star.lum)
+    };
+
+    **body_text = format!(
+        "CATALOG : {id_line}\n\
+         SPECTRAL: {spect}  (~{:.0} K, B-V {:.2})\n\
+         DIST SOL: {:.3} ly  ({:.3} pc)\n\
+         CAM DIST: {cam_dist}\n\
+         LUMINOS : {lum_str}\n\
+         ABS MAG : {:.2}  |  APP MAG: {:.2}\n\
+         EQ (LY) : X {:+.2}  Y {:+.2}  Z {:+.2}\n\n\
+         [SCROLL IN / DBL-CLICK] ZOOM TO SYSTEM",
+        star.temp_kelvin,
+        star.ci,
+        star.dist_ly,
+        star.dist_pc,
+        star.absmag,
+        star.mag,
+        star.equatorial_ly.x,
+        star.equatorial_ly.y,
+        star.equatorial_ly.z,
+    );
 }
 
 fn update_landmark_labels_system(
-    view_mode: Res<State<ViewMode>>,
     settings: Res<StarMapSettings>,
-    cam_query: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
+    cam_query: Query<(&Camera, &GlobalTransform, &OrbitCamera)>,
     stars: Query<&StarData>,
     mut labels: Query<(Entity, &StarLabelNode, &mut Node, &mut Visibility)>,
 ) {
-    let Ok((camera, cam_gt)) = cam_query.single() else {
+    let Ok((camera, cam_gt, orbit)) = cam_query.single() else {
         return;
     };
-    let show = *view_mode.get() == ViewMode::Interstellar && settings.show_labels;
-    let cam_pos = cam_gt.translation();
+    let show = settings.show_labels && orbit.radius_ly > 0.015;
+    let cam_ly = orbit.camera_pos_ly();
+    let ly_to_gpu = orbit.ly_to_gpu();
 
-    // Sort candidates by priority (Sol first, then closest to camera) to prevent label collisions
-    let mut candidates: Vec<(Entity, Vec2, f32, bool)> = Vec::new();
+    let mut candidates: Vec<(Entity, Vec2, f64, bool)> = Vec::new();
     for (label_e, label, _, mut vis) in &mut labels {
         *vis = Visibility::Hidden;
         if !show {
@@ -481,23 +412,29 @@ fn update_landmark_labels_system(
         let Ok(star) = stars.get(label.star_entity) else {
             continue;
         };
-        let cam_dist = cam_pos.distance(star.world_pos);
+        let star_ly = star.world_pos.as_dvec3();
+        let cam_dist = cam_ly.distance(star_ly);
         if star.id != 0 && cam_dist > 700.0 {
             continue;
         }
-        if let Ok(screen_pos) = camera.world_to_viewport(cam_gt, star.world_pos) {
+        let rel_focus = star_ly - orbit.focus_ly;
+        let focus_dist = rel_focus.length();
+        let gpu_pos = if focus_dist > 1e-7 {
+            ((rel_focus / focus_dist) * (focus_dist * ly_to_gpu).min(4200.0)).as_vec3()
+        } else {
+            Vec3::ZERO
+        };
+
+        if let Ok(screen_pos) = camera.world_to_viewport(cam_gt, gpu_pos) {
             candidates.push((label_e, screen_pos, cam_dist, star.id == 0));
         }
     }
 
-    candidates.sort_by(|a, b| {
-        b.3.cmp(&a.3).then_with(|| a.2.total_cmp(&b.2))
-    });
+    candidates.sort_by(|a, b| b.3.cmp(&a.3).then_with(|| a.2.total_cmp(&b.2)));
 
     let mut placed: Vec<Vec2> = Vec::with_capacity(candidates.len());
     for (label_e, pos, _, _) in candidates {
         let mut draw_pos = Vec2::new(pos.x + 11.0, pos.y - 7.0);
-        // If colliding with an already placed closer label, try shifting slightly below; otherwise hide cleanly
         let overlaps = |p: Vec2, existing: &[Vec2]| {
             existing
                 .iter()
@@ -521,24 +458,39 @@ fn update_landmark_labels_system(
 
 fn update_body_labels_system(
     settings: Res<StarMapSettings>,
-    cam_query: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
-    bodies: Query<&Transform, With<OrbitingBody>>,
+    cam_query: Query<(&Camera, &GlobalTransform, &OrbitCamera)>,
+    bodies: Query<&CelestialBody>,
     mut labels: Query<(&BodyLabelNode, &mut Node, &mut Visibility)>,
 ) {
-    let Ok((camera, cam_gt)) = cam_query.single() else {
+    let Ok((camera, cam_gt, orbit)) = cam_query.single() else {
         return;
     };
+    let ly_to_gpu = orbit.ly_to_gpu();
 
     for (label, mut node, mut vis) in &mut labels {
         if !settings.show_labels {
             *vis = Visibility::Hidden;
             continue;
         }
-        let Ok(tf) = bodies.get(label.body_entity) else {
+        let Ok(body) = bodies.get(label.body_entity) else {
             *vis = Visibility::Hidden;
             continue;
         };
-        match camera.world_to_viewport(cam_gt, tf.translation) {
+
+        // Naturally show planet/moon labels only once their orbit is legible (> 0.35 GPU units)
+        let orbit_gpu = (body.semi_major_au * AU_IN_LY * ly_to_gpu) as f32;
+        if orbit_gpu < 0.35 || orbit_gpu > 4000.0 {
+            *vis = Visibility::Hidden;
+            continue;
+        }
+
+        let gpu_pos = orbit.world_ly_to_gpu(body.world_pos_ly);
+        if gpu_pos.length() > 6000.0 {
+            *vis = Visibility::Hidden;
+            continue;
+        }
+
+        match camera.world_to_viewport(cam_gt, gpu_pos) {
             Ok(screen_pos) => {
                 node.left = Val::Px(screen_pos.x + 10.0);
                 node.top = Val::Px(screen_pos.y - 7.0);
