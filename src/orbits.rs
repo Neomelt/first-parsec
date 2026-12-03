@@ -4,7 +4,7 @@
 
 use std::f64::consts::{PI, TAU};
 
-use bevy::math::DVec3;
+use bevy::math::{DVec3, Vec3};
 
 use crate::camera::{AU_IN_LY, KM_IN_LY};
 
@@ -310,6 +310,129 @@ pub fn hohmann_transfer(r1_au: f64, r2_au: f64, mu_au3_per_yr2: f64) -> HohmannT
     }
 }
 
+/// Standard gravity in `km / s^2` for Tsiolkovsky rocket equation (`g0 = 9.80665 m/s^2`).
+pub const G0_KM_S2: f64 = 0.009_806_65;
+
+/// Remaining delta-v (`km/s`) from the Tsiolkovsky rocket equation.
+pub fn tsiolkovsky_delta_v_km_s(dry_mass_kg: f64, propellant_kg: f64, isp_s: f64) -> f64 {
+    if dry_mass_kg <= 0.0 || propellant_kg <= 0.0 || isp_s <= 0.0 {
+        return 0.0;
+    }
+    let ve = isp_s * G0_KM_S2;
+    ve * ((dry_mass_kg + propellant_kg) / dry_mass_kg).ln()
+}
+
+/// Computes propellant consumed (`kg`) to perform a `dv_km_s` burn via Tsiolkovsky's equation.
+/// Returns `None` if available propellant is insufficient.
+pub fn propellant_for_burn_kg(
+    dry_mass_kg: f64,
+    propellant_kg: f64,
+    isp_s: f64,
+    dv_km_s: f64,
+) -> Option<f64> {
+    if dv_km_s <= 0.0 {
+        return Some(0.0);
+    }
+    if dry_mass_kg <= 0.0 || isp_s <= 0.0 {
+        return None;
+    }
+    let ve = isp_s * G0_KM_S2;
+    let m0 = dry_mass_kg + propellant_kg;
+    let mf = m0 * (-dv_km_s / ve).exp();
+    if mf < dry_mass_kg - 1e-6 {
+        return None;
+    }
+    Some((m0 - mf).clamp(0.0, propellant_kg))
+}
+
+/// Applies an impulsive maneuver `(prograde, normal, radial)` in `km/s` onto a `(r, v)` state vector
+/// using the local VNC/RTN frame (`+prograde` along `v`, `+normal` along `v x r`, `+radial` outward).
+pub fn apply_maneuver_dv(
+    state: &StateVector,
+    prograde_km_s: f64,
+    normal_km_s: f64,
+    radial_km_s: f64,
+) -> StateVector {
+    let prograde = state.vel_au_per_year.normalize_or_zero();
+    let normal = state
+        .vel_au_per_year
+        .cross(state.pos_au)
+        .normalize_or_zero();
+    // In Bevy Y-up with prograde +X->+Z and normal +Y, `prograde x normal` points radially outward!
+    let radial = prograde.cross(normal).normalize_or_zero();
+
+    let dv_au_yr = (prograde * prograde_km_s + normal * normal_km_s + radial * radial_km_s)
+        / AU_PER_YEAR_TO_KM_S;
+
+    StateVector {
+        pos_au: state.pos_au,
+        vel_au_per_year: state.vel_au_per_year + dv_au_yr,
+    }
+}
+
+/// Converts a bound elliptical `(pos_au, vel_au_per_year)` state vector directly into
+/// epoch-zero `KeplerElements` (so `kepler_offset_au(&elem, 0.0) == state.pos_au`).
+/// Returns `None` for hyperbolic/parabolic (`e >= 1`) or degenerate trajectories.
+pub fn state_to_kepler_elements(
+    state: &StateVector,
+    mu_au3_per_yr2: f64,
+) -> Option<KeplerElements> {
+    let conic = state_to_kepler(state, mu_au3_per_yr2)?;
+    let period = conic.period_years?;
+    if conic.eccentricity >= 0.995 || conic.semi_major_au <= 0.0 || !conic.semi_major_au.is_finite()
+    {
+        return None;
+    }
+
+    // Convert true anomaly `nu` -> eccentric anomaly `E` -> mean anomaly `M0`
+    let e = conic.eccentricity;
+    let half_nu = 0.5 * conic.true_anomaly_rad;
+    let ea = 2.0 * (((1.0 - e) / (1.0 + e)).sqrt() * half_nu.tan()).atan();
+    let m0 = (ea - e * ea.sin()).rem_euclid(TAU);
+
+    Some(KeplerElements {
+        semi_major_au: conic.semi_major_au,
+        eccentricity: e,
+        inclination_rad: conic.inclination_rad,
+        lan_rad: conic.lan_rad,
+        arg_periapsis_rad: conic.arg_periapsis_rad,
+        period_years: period,
+        phase_offset: m0,
+    })
+}
+
+/// Clips a 3D `f64` line segment `[a, b]` to the origin-centered sphere of radius `max_r`
+/// before converting to GPU `Vec3`, eliminating close-up `f32` jitter and segment pop-out.
+pub fn clip_segment_to_sphere(a: DVec3, b: DVec3, max_r: f64) -> Option<(Vec3, Vec3)> {
+    let r2 = max_r * max_r;
+    let a2 = a.length_squared();
+    let b2 = b.length_squared();
+    if a2 <= r2 && b2 <= r2 {
+        return Some((a.as_vec3(), b.as_vec3()));
+    }
+
+    let d = b - a;
+    let aa = d.length_squared();
+    if aa < 1e-18 {
+        return None;
+    }
+    let half_b = a.dot(d);
+    let c = a2 - r2;
+    let disc = half_b * half_b - aa * c;
+    if disc < 0.0 {
+        return None;
+    }
+
+    let sqrt_d = disc.sqrt();
+    let t0 = ((-half_b - sqrt_d) / aa).max(0.0);
+    let t1 = ((-half_b + sqrt_d) / aa).min(1.0);
+    if t0 >= t1 {
+        return None;
+    }
+
+    Some(((a + d * t0).as_vec3(), (a + d * t1).as_vec3()))
+}
+
 /// Helper converting kilometers to light-years (useful for physical radii & close-orbit math).
 #[inline]
 pub fn km_to_ly(km: f64) -> f64 {
@@ -400,5 +523,49 @@ mod tests {
         // Standard Earth-Mars Hohmann transfer: ~259 days (~0.709 yr), total dv ~5.59 km/s
         assert!((tr.transfer_time_years - 0.709).abs() < 0.01);
         assert!((tr.total_dv_km_s() - 5.59).abs() < 0.1);
+    }
+
+    #[test]
+    fn prograde_maneuver_raises_apoapsis_and_preserves_burn_position() {
+        let earth_circ = KeplerElements::simple(1.0, 0.0, 0.0, 1.0, 0.7);
+        let s0 = kepler_to_state_au(&earth_circ, 0.25, MU_SUN_AU3_PER_YR2);
+        let tr = hohmann_transfer(1.0, 1.524, MU_SUN_AU3_PER_YR2);
+        let dv1_km_s = tr.dv1_au_per_year * AU_PER_YEAR_TO_KM_S;
+
+        let s_after = apply_maneuver_dv(&s0, dv1_km_s, 0.0, 0.0);
+        let new_orbit =
+            state_to_kepler_elements(&s_after, MU_SUN_AU3_PER_YR2).expect("bound transfer orbit");
+
+        // Position at t=0 of new epoch must exactly match burn position
+        let p_check = kepler_offset_au(&new_orbit, 0.0);
+        assert!((p_check - s0.pos_au).length() < 1e-10);
+
+        // Apoapsis of the transfer orbit must reach Mars (~1.524 AU)
+        let apoapsis = new_orbit.semi_major_au * (1.0 + new_orbit.eccentricity);
+        assert!((apoapsis - 1.524).abs() < 1e-4);
+    }
+
+    #[test]
+    fn tsiolkovsky_propellant_consumption_is_consistent() {
+        let dry = 1200.0;
+        let prop = 4800.0;
+        let isp = 850.0;
+        let total_dv = tsiolkovsky_delta_v_km_s(dry, prop, isp);
+        assert!((total_dv - 13.42).abs() < 0.05);
+
+        let used = propellant_for_burn_kg(dry, prop, isp, 3.0).expect("enough propellant");
+        let rem_dv = tsiolkovsky_delta_v_km_s(dry, prop - used, isp);
+        assert!(((total_dv - 3.0) - rem_dv).abs() < 1e-9);
+        assert!(propellant_for_burn_kg(dry, prop, isp, total_dv + 1.0).is_none());
+    }
+
+    #[test]
+    fn clip_segment_to_sphere_handles_crossing_and_outside_segments() {
+        let clipped = clip_segment_to_sphere(DVec3::new(0.0, 0.0, 0.0), DVec3::new(20.0, 0.0, 0.0), 10.0)
+            .expect("crossing segment must clip");
+        assert!((clipped.0 - Vec3::ZERO).length() < 1e-5);
+        assert!((clipped.1 - Vec3::new(10.0, 0.0, 0.0)).length() < 1e-5);
+
+        assert!(clip_segment_to_sphere(DVec3::new(15.0, 15.0, 0.0), DVec3::new(25.0, 15.0, 0.0), 10.0).is_none());
     }
 }

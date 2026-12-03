@@ -8,6 +8,7 @@ use bevy::{
 
 use crate::{
     catalog::{LandmarkStar, StarData},
+    craft::{SelectedCraft, Spacecraft},
     starfield::SelectedStar,
     system_view::{CelestialBody, SelectedBody},
 };
@@ -15,10 +16,12 @@ use crate::{
 pub const AU_IN_LY: f64 = 1.0 / 63_241.077_084_266_28;
 pub const KM_IN_LY: f64 = 1.0 / 9_460_730_472_580.8;
 pub const PC_IN_LY: f64 = 3.261_563_777;
+/// Meter in light-years (`1e-3 * KM_IN_LY`).
+pub const M_IN_LY: f64 = KM_IN_LY * 1e-3;
 pub const CAMERA_GPU_RADIUS: f32 = 10.0;
 
-/// Minimum zoom: ~12,000 km (close planetary orbit around Earth / Moon / Saturn's rings).
-pub const MIN_RADIUS_LY: f64 = 12_000.0 * KM_IN_LY;
+/// Minimum zoom: 12 meters (full 360-degree close-up inspection of spacecraft internal structures).
+pub const MIN_RADIUS_LY: f64 = 12.0 * M_IN_LY;
 /// Maximum zoom: 2,200 light-years (Milky Way Local Arm & Gould Belt).
 pub const MAX_RADIUS_LY: f64 = 2200.0;
 
@@ -259,11 +262,13 @@ fn camera_shortcuts_system(
     keys: Res<ButtonInput<KeyCode>>,
     mut selected_star: ResMut<SelectedStar>,
     mut selected_body: ResMut<SelectedBody>,
+    mut selected_craft: ResMut<SelectedCraft>,
     mut cycle_idx: ResMut<LandmarkCycleIndex>,
     mut cam_query: Query<&mut OrbitCamera>,
     stars: Query<(Entity, &StarData)>,
     landmarks: Query<(Entity, &StarData), With<LandmarkStar>>,
     bodies: Query<&CelestialBody>,
+    crafts: Query<&Spacecraft>,
 ) {
     let Ok(mut orbit) = cam_query.single_mut() else {
         return;
@@ -273,6 +278,7 @@ fn camera_shortcuts_system(
     if keys.just_pressed(KeyCode::KeyR) {
         orbit.tracking_body = None;
         selected_body.0 = None;
+        selected_craft.0 = None;
         orbit.target_focus_ly = DVec3::ZERO;
         orbit.target_radius_ly = 14.0;
         if let Some((sol_e, _)) = stars.iter().find(|(_, s)| s.id == 0) {
@@ -280,8 +286,17 @@ fn camera_shortcuts_system(
         }
     }
 
-    // F or Enter: smoothly glide close to currently selected planet or star (preserving orientation!)
+    // F or Enter: smoothly glide close to currently selected craft, planet, or star
     if keys.just_pressed(KeyCode::KeyF) || keys.just_pressed(KeyCode::Enter) {
+        if let Some(craft_e) = selected_craft.0 {
+            if let Ok(craft) = crafts.get(craft_e) {
+                orbit.track_offset_ly = orbit.focus_ly - craft.world_pos_ly;
+                orbit.tracking_body = Some(craft_e);
+                orbit.target_focus_ly = craft.world_pos_ly;
+                orbit.target_radius_ly = (2.2 * AU_IN_LY).clamp(MIN_RADIUS_LY, 1.0);
+                return;
+            }
+        }
         if let Some(body_e) = selected_body.0 {
             if let Ok(body) = bodies.get(body_e) {
                 orbit.track_offset_ly = orbit.focus_ly - body.world_pos_ly;
@@ -306,6 +321,7 @@ fn camera_shortcuts_system(
     if keys.just_pressed(KeyCode::Escape) {
         orbit.tracking_body = None;
         selected_body.0 = None;
+        selected_craft.0 = None;
         orbit.target_radius_ly = orbit.target_radius_ly.max(12.0);
     }
 
@@ -332,6 +348,7 @@ fn camera_shortcuts_system(
 fn camera_apply_transform_system(
     time: Res<Time>,
     bodies: Query<&CelestialBody>,
+    crafts: Query<&Spacecraft>,
     mut query: Query<(&mut OrbitCamera, &mut Transform)>,
 ) {
     let Ok((mut orbit, mut transform)) = query.single_mut() else {
@@ -346,16 +363,21 @@ fn camera_apply_transform_system(
     let ln_tgt = orbit.target_radius_ly.max(MIN_RADIUS_LY).ln();
     orbit.radius_ly = (ln_cur + (ln_tgt - ln_cur) * t).exp();
 
-    // When tracking an orbiting planet/moon, damp ONLY the relative offset to zero and anchor
-    // `focus_ly` directly to the body's EXACT current-frame `f64` coordinates — ZERO lag or jitter!
-    if let Some(body_e) = orbit.tracking_body {
-        if let Ok(body) = bodies.get(body_e) {
+    // When tracking an orbiting planet/moon/spacecraft, damp ONLY the relative offset to zero and anchor
+    // `focus_ly` directly to the entity's EXACT current-frame `f64` coordinates — ZERO lag or jitter!
+    if let Some(tracked_e) = orbit.tracking_body {
+        let tracked_pos = bodies
+            .get(tracked_e)
+            .map(|b| b.world_pos_ly)
+            .ok()
+            .or_else(|| crafts.get(tracked_e).map(|c| c.world_pos_ly).ok());
+        if let Some(world_pos_ly) = tracked_pos {
             orbit.track_offset_ly *= (-12.0 * dt).exp();
             if orbit.track_offset_ly.length() < orbit.radius_ly * 1e-4 {
                 orbit.track_offset_ly = DVec3::ZERO;
             }
-            orbit.focus_ly = body.world_pos_ly + orbit.track_offset_ly;
-            orbit.target_focus_ly = body.world_pos_ly;
+            orbit.focus_ly = world_pos_ly + orbit.track_offset_ly;
+            orbit.target_focus_ly = world_pos_ly;
         } else {
             orbit.tracking_body = None;
             orbit.track_offset_ly = DVec3::ZERO;

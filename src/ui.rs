@@ -1,8 +1,9 @@
 use bevy::prelude::*;
 
 use crate::{
-    camera::{OrbitCamera, UniverseStage, AU_IN_LY, KM_IN_LY, PC_IN_LY},
+    camera::{OrbitCamera, UniverseStage, AU_IN_LY, KM_IN_LY, M_IN_LY, PC_IN_LY},
     catalog::{LandmarkStar, StarCatalog, StarData},
+    craft::{format_ca_distance, HoveredCraft, SelectedCraft, Spacecraft},
     starfield::{HoveredStar, SelectedStar, StarMapSettings},
     system_view::{CelestialBody, HoveredBody, SelectedBody, UniverseTimeWarp},
 };
@@ -26,6 +27,11 @@ struct BodyLabelNode {
     body_entity: Entity,
 }
 
+#[derive(Component)]
+struct CraftLabelNode {
+    craft_entity: Entity,
+}
+
 pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
@@ -36,10 +42,12 @@ impl Plugin for HudPlugin {
                 Update,
                 (
                     spawn_added_body_labels_system,
+                    spawn_added_craft_labels_system,
                     update_scale_readout_system,
                     update_telemetry_panel_system,
                     update_landmark_labels_system,
                     update_body_labels_system,
+                    update_craft_labels_system,
                 )
                     .in_set(UniverseStage::SyncRender),
             );
@@ -53,8 +61,10 @@ fn format_cosmic_distance(dist_ly: f64) -> String {
         format!("{:.4} LY ({:.0} AU)", dist_ly, dist_ly / AU_IN_LY)
     } else if dist_ly >= 0.01 * AU_IN_LY {
         format!("{:.3} AU", dist_ly / AU_IN_LY)
-    } else {
+    } else if dist_ly >= 2.0 * KM_IN_LY {
         format!("{:.0} KM", dist_ly / KM_IN_LY)
+    } else {
+        format!("{:.1} M", dist_ly / M_IN_LY)
     }
 }
 
@@ -166,7 +176,7 @@ fn setup_hud(mut commands: Commands, catalog: Res<StarCatalog>) {
         .with_children(|parent| {
             parent.spawn((
                 Text::new(
-                    "LMB: 360 Orbit | Q/E: Roll | RMB/WASD: Fly | Scroll: Continuous Zoom (12,000 km - 2,200 ly) | Click/DblClick: Focus & Glide | Tab: Landmark | Space & [/]: Time | O: Orbits | G: Grid | L: Labels | R: Sol",
+                    "LMB: Orbit | Q/E: Roll | Scroll: 12m-2200ly | P: Probe | C: 28m Hull | X: Cutaway | Hold V: Fire NTR | M: Node | T: Target | Space/[/]: Time | R: Sol",
                 ),
                 TextFont {
                     font_size: FontSize::Px(10.5),
@@ -240,6 +250,32 @@ fn spawn_added_body_labels_system(
     }
 }
 
+fn spawn_added_craft_labels_system(
+    mut commands: Commands,
+    crafts: Query<(Entity, &Spacecraft), Added<Spacecraft>>,
+) {
+    for (entity, craft) in &crafts {
+        commands.spawn((
+            Text::new(craft.name.clone()),
+            TextFont {
+                font_size: FontSize::Px(11.0),
+                ..default()
+            },
+            TextColor(Color::srgba(0.32, 1.0, 0.88, 0.96)),
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(-1000.0),
+                top: Val::Px(-1000.0),
+                ..default()
+            },
+            Visibility::Hidden,
+            CraftLabelNode {
+                craft_entity: entity,
+            },
+        ));
+    }
+}
+
 fn update_scale_readout_system(
     time_warp: Res<UniverseTimeWarp>,
     cam_query: Query<&OrbitCamera>,
@@ -268,6 +304,10 @@ fn update_scale_readout_system(
 }
 
 fn update_telemetry_panel_system(
+    time_warp: Res<UniverseTimeWarp>,
+    hovered_craft: Res<HoveredCraft>,
+    selected_craft: Res<SelectedCraft>,
+    crafts: Query<&Spacecraft>,
     hovered_star: Res<HoveredStar>,
     selected_star: Res<SelectedStar>,
     stars: Query<&StarData>,
@@ -285,7 +325,95 @@ fn update_telemetry_panel_system(
         return;
     };
 
-    // Prefer hovered/selected planet or moon when active
+    // 1. Prefer hovered/selected spacecraft when active
+    if let Some(craft_e) = hovered_craft.0.or(selected_craft.0) {
+        if let Ok(craft) = crafts.get(craft_e) {
+            let target_name = craft
+                .target_body
+                .and_then(|te| bodies.get(te).ok())
+                .map(|b| b.name.as_str())
+                .unwrap_or("NONE");
+
+            let maneuver_block = if let Some(node) = &craft.maneuver {
+                let eta_days = ((node.burn_time_years - time_warp.elapsed_years) * 365.25).max(0.0);
+                let pred_line = if let Some(pred) = &node.predicted {
+                    let p_ap = pred.new_orbit.semi_major_au * (1.0 + pred.new_orbit.eccentricity);
+                    let p_pe = pred.new_orbit.semi_major_au * (1.0 - pred.new_orbit.eccentricity);
+                    let ca_str = if let Some(ca) = &pred.closest_approach {
+                        let ca_days = ((ca.time_years - time_warp.elapsed_years) * 365.25).max(0.0);
+                        format!(
+                            "CA DIST : {} (T+{:.0} d)\nCA RELV : {:.2} km/s",
+                            format_ca_distance(ca.dist_au),
+                            ca_days,
+                            ca.rel_vel_km_s
+                        )
+                    } else {
+                        "CA DIST : --".to_string()
+                    };
+                    format!("PRED AP : {:.3} / PE {:.3} AU\n{ca_str}", p_ap, p_pe)
+                } else {
+                    "PRED    : ESCAPE / UNBOUND".to_string()
+                };
+
+                format!(
+                    "\n--- MANEUVER NODE ---\n\
+                     BURN IN : T+{:.1} d  |  ΔV: {:.2} km/s\n\
+                     P/N/R   : {:+.2} / {:+.2} / {:+.2}\n\
+                     {pred_line}\n\
+                     [UP/DN] Prograde  [LT/RT] Window\n\
+                     [I/K] Norm [J/U] Rad [Shift] Fine\n\
+                     [H] Hohmann Ref | [B] Burn Now | [M] Clear",
+                    eta_days,
+                    node.total_dv_km_s(),
+                    node.prograde_km_s,
+                    node.normal_km_s,
+                    node.radial_km_s
+                )
+            } else {
+                "\n[M] Place Maneuver Node  |  [T] Cycle Target".to_string()
+            };
+
+            let hull_mode = if craft.engine.cutaway_mode {
+                "CUTAWAY"
+            } else {
+                "SHIELDED"
+            };
+            let eng = &craft.engine;
+
+            **title = format!("{} [NTR PROBE]", craft.name);
+            **body_text = format!(
+                "AP / PE : {:.3} / {:.3} AU\n\
+                 ECC/INC : {:.4}  |  {:.2} deg\n\
+                 SPEED   : {:.2} km/s  |  T: {:.2} yr\n\
+                 LH2 TANK: {:.0} / {:.0} kg (Isp {:.0}s)\n\
+                 REM ΔV  : {:.2} km/s  |  HULL: {hull_mode}\n\
+                 CORE    : {:.0} K  |  P: {:.1} MPa\n\
+                 THRUST  : {:.1} kN  |  FLOW: {:.1} kg/s\n\
+                 RADIATOR: {:.2} MW  |  TGT: {target_name}\n\
+                 STATUS  : {}\n\
+                 [C] 28m Inspect | [X] Cutaway | [Hold V] Fire{maneuver_block}",
+                craft.apoapsis_au(),
+                craft.periapsis_au(),
+                craft.orbit.eccentricity,
+                craft.orbit.inclination_rad.to_degrees(),
+                craft.speed_km_s(),
+                craft.orbit.period_years,
+                craft.propellant_kg,
+                craft.max_propellant_kg,
+                craft.isp_s,
+                craft.remaining_dv_km_s(),
+                eng.core_temp_k,
+                eng.chamber_pressure_mpa,
+                eng.thrust_kn,
+                eng.mass_flow_kg_s,
+                eng.radiator_mw,
+                craft.last_event
+            );
+            return;
+        }
+    }
+
+    // 2. Prefer hovered/selected planet or moon when active
     if let Some(body_e) = hovered_body.0.or(selected_body.0) {
         if let Ok(b) = bodies.get(body_e) {
             let period_str = if b.period_years >= 1.0 {
@@ -494,6 +622,52 @@ fn update_body_labels_system(
             Ok(screen_pos) => {
                 node.left = Val::Px(screen_pos.x + 10.0);
                 node.top = Val::Px(screen_pos.y - 7.0);
+                *vis = Visibility::Visible;
+            }
+            Err(_) => {
+                *vis = Visibility::Hidden;
+            }
+        }
+    }
+}
+
+fn update_craft_labels_system(
+    settings: Res<StarMapSettings>,
+    cam_query: Query<(&Camera, &GlobalTransform, &OrbitCamera)>,
+    crafts: Query<&Spacecraft>,
+    mut labels: Query<(&CraftLabelNode, &mut Node, &mut Visibility)>,
+) {
+    let Ok((camera, cam_gt, orbit)) = cam_query.single() else {
+        return;
+    };
+    let ly_to_gpu = orbit.ly_to_gpu();
+
+    for (label, mut node, mut vis) in &mut labels {
+        if !settings.show_labels {
+            *vis = Visibility::Hidden;
+            continue;
+        }
+        let Ok(craft) = crafts.get(label.craft_entity) else {
+            *vis = Visibility::Hidden;
+            continue;
+        };
+
+        let orbit_gpu = (craft.orbit.semi_major_au * AU_IN_LY * ly_to_gpu) as f32;
+        if orbit_gpu < 0.15 {
+            *vis = Visibility::Hidden;
+            continue;
+        }
+
+        let gpu_pos = orbit.world_ly_to_gpu(craft.world_pos_ly);
+        if gpu_pos.length() > 6000.0 {
+            *vis = Visibility::Hidden;
+            continue;
+        }
+
+        match camera.world_to_viewport(cam_gt, gpu_pos) {
+            Ok(screen_pos) => {
+                node.left = Val::Px(screen_pos.x + 12.0);
+                node.top = Val::Px(screen_pos.y - 8.0);
                 *vis = Visibility::Visible;
             }
             Err(_) => {

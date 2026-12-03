@@ -20,6 +20,7 @@ impl Plugin for SpaceMaterialsPlugin {
             MaterialPlugin::<TexturedPlanetMaterial>::default(),
             MaterialPlugin::<ExoplanetMaterial>::default(),
             MaterialPlugin::<PlanetRingMaterial>::default(),
+            MaterialPlugin::<VacuumPlumeMaterial>::default(),
         ));
     }
 }
@@ -338,6 +339,51 @@ impl Material for PlanetRingMaterial {
         _key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         descriptor.primitive.cull_mode = None;
+        Ok(())
+    }
+}
+
+/// Additive vacuum-expanded nuclear thermal hydrogen plasma exhaust plume.
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+pub struct VacuumPlumeMaterial {
+    #[uniform(0)]
+    pub uniforms: VacuumPlumeUniforms,
+}
+
+#[derive(ShaderType, Debug, Clone, Copy)]
+pub struct VacuumPlumeUniforms {
+    pub params: Vec4,
+    pub core_color: Vec4,
+    pub outer_color: Vec4,
+}
+
+impl Material for VacuumPlumeMaterial {
+    fn fragment_shader() -> ShaderRef {
+        "shaders/plume.wesl".into()
+    }
+
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Add
+    }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
+
+    fn specialize(
+        _pipeline: &MaterialPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        _key: MaterialPipelineKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        descriptor.primitive.cull_mode = None;
+        if let Some(ds) = descriptor.depth_stencil.as_mut() {
+            ds.depth_write_enabled = Some(false);
+        }
         Ok(())
     }
 }

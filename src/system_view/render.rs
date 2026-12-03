@@ -10,7 +10,7 @@ use crate::{
         CoronaMaterial, ExoplanetMaterial, PhotosphereMaterial, PlanetRingMaterial,
         TexturedPlanetMaterial,
     },
-    orbits::kepler_offset_ly,
+    orbits::{clip_segment_to_sphere, kepler_offset_ly},
     starfield::StarMapSettings,
 };
 
@@ -249,18 +249,18 @@ pub(crate) fn draw_orbits_and_markers_system(
             };
 
             let elems = body.kepler_elements();
-            let sample_pt = |i: i32| -> Vec3 {
+            let sample_pt = |i: i32| -> DVec3 {
                 let u = (i as f64) / (HALF_SEGMENTS as f64);
                 let dt = u.signum() * u.abs().powf(2.4) * (body.period_years * 0.5);
                 let pos_ly = origin_ly + kepler_offset_ly(&elems, time_warp.elapsed_years + dt);
-                orbit.world_ly_to_gpu(pos_ly)
+                (pos_ly - orbit.focus_ly) * ly_to_gpu
             };
 
             let mut prev = sample_pt(-HALF_SEGMENTS);
             for i in (-HALF_SEGMENTS + 1)..=HALF_SEGMENTS {
                 let next = sample_pt(i);
-                if prev.length() < 12000.0 && next.length() < 12000.0 {
-                    gizmos.line(prev, next, color);
+                if let Some((a, b)) = clip_segment_to_sphere(prev, next, 10_000.0) {
+                    gizmos.line(a, b, color);
                 }
                 prev = next;
             }

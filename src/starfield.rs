@@ -15,6 +15,7 @@ use crate::{
         bv_to_kelvin, equatorial_to_bevy, is_notable_landmark, kelvin_to_linear_rgb, LandmarkStar,
         StarCatalog, StarData,
     },
+    craft::{HoveredCraft, SelectedCraft},
     materials::{MilkyWayMaterial, StarfieldMaterial},
     system_view::{HoveredBody, SelectedBody},
 };
@@ -231,13 +232,15 @@ fn pick_star_system(
     mut cam_query: Query<(&Camera, &GlobalTransform, &mut OrbitCamera)>,
     stars: Query<(Entity, &StarData)>,
     hovered_body: Res<HoveredBody>,
+    hovered_craft: Res<HoveredCraft>,
     mut selected_body: ResMut<SelectedBody>,
+    mut selected_craft: ResMut<SelectedCraft>,
     mut hovered: ResMut<HoveredStar>,
     mut selected: ResMut<SelectedStar>,
     mut last_click: ResMut<LastStarClick>,
 ) {
-    // If cursor is hovering a closer planet/moon, let planet picking take precedence
-    if hovered_body.0.is_some() {
+    // If cursor is hovering a closer planet/moon/spacecraft, let those take precedence
+    if hovered_body.0.is_some() || hovered_craft.0.is_some() {
         hovered.0 = None;
         return;
     }
@@ -290,6 +293,7 @@ fn pick_star_system(
                 .is_some_and(|(prev, t)| prev == hit && (now - t) < 0.42);
             selected.0 = Some(hit);
             selected_body.0 = None;
+            selected_craft.0 = None;
             orbit.tracking_body = None;
             if let Ok((_, star)) = stars.get(hit) {
                 orbit.target_focus_ly = star.world_pos.as_dvec3();

@@ -2,6 +2,7 @@ use bevy::{prelude::*, window::PrimaryWindow};
 
 use crate::{
     camera::{OrbitCamera, AU_IN_LY, MIN_RADIUS_LY},
+    craft::{HoveredCraft, SelectedCraft},
     starfield::SelectedStar,
 };
 
@@ -13,6 +14,8 @@ pub(crate) fn pick_celestial_body_system(
     mouse_buttons: Res<ButtonInput<MouseButton>>,
     mut cam_query: Query<(&Camera, &GlobalTransform, &mut OrbitCamera)>,
     bodies: Query<(Entity, &CelestialBody)>,
+    hovered_craft: Res<HoveredCraft>,
+    mut selected_craft: ResMut<SelectedCraft>,
     mut selected_star: ResMut<SelectedStar>,
     mut hovered_body: ResMut<HoveredBody>,
     mut selected_body: ResMut<SelectedBody>,
@@ -51,7 +54,10 @@ pub(crate) fn pick_celestial_body_system(
 
     hovered_body.0 = best.map(|(e, _)| e);
 
-    if mouse_buttons.just_released(MouseButton::Left) && orbit.drag_distance < 6.0 {
+    if mouse_buttons.just_released(MouseButton::Left)
+        && orbit.drag_distance < 6.0
+        && hovered_craft.0.is_none()
+    {
         if let Some(hit) = hovered_body.0 {
             let now = time.elapsed_secs_f64();
             let is_double = last_click
@@ -59,6 +65,7 @@ pub(crate) fn pick_celestial_body_system(
                 .is_some_and(|(prev, t)| prev == hit && (now - t) < 0.42);
             selected_body.0 = Some(hit);
             selected_star.0 = None;
+            selected_craft.0 = None;
             if let Ok((_, body)) = bodies.get(hit) {
                 orbit.track_offset_ly = orbit.focus_ly - body.world_pos_ly;
                 orbit.tracking_body = Some(hit);

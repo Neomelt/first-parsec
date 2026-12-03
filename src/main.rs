@@ -1,5 +1,6 @@
 mod camera;
 mod catalog;
+mod craft;
 mod materials;
 mod orbits;
 mod starfield;
@@ -26,6 +27,7 @@ fn main() {
             camera::CameraPlugin,
             starfield::StarfieldPlugin,
             system_view::StarSystemPlugin,
+            craft::CraftPlugin,
             ui::HudPlugin,
         ))
         .run();
