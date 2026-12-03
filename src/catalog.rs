@@ -169,9 +169,7 @@ pub fn kelvin_to_linear_rgb(kelvin: f32) -> LinearRgba {
     } else if temp <= 19.0 {
         0.0
     } else {
-        (0.54320679 * (temp - 10.0).powf(0.0).max(1.0) * 0.0
-            + (0.54320679 * (temp - 10.0).ln() - 1.19625408))
-        .clamp(0.0, 1.0)
+        (0.54320679 * (temp - 10.0).ln() - 1.19625408).clamp(0.0, 1.0)
     };
 
     Color::srgb(r, g, b).to_linear()
@@ -241,5 +239,26 @@ mod tests {
 
         assert!(bv_to_kelvin(0.0) > 8500.0);
         assert!(bv_to_kelvin(1.8) < 3500.0);
+    }
+
+    #[test]
+    fn equatorial_to_bevy_maps_north_pole_to_plus_y_and_preserves_distance() {
+        let north_pole = equatorial_to_bevy(0.0, 0.0, 10.0);
+        assert_eq!(north_pole, Vec3::new(0.0, 10.0, 0.0));
+
+        let v = Vec3::new(3.2, -4.5, 6.1);
+        let mapped = equatorial_to_bevy(v.x, v.y, v.z);
+        assert!((mapped.length() - v.length()).abs() < 1e-5);
+    }
+
+    #[test]
+    fn blackbody_rgb_tracks_temperature_spectrum() {
+        let cool_red = kelvin_to_linear_rgb(2600.0);
+        let solar = kelvin_to_linear_rgb(5778.0);
+        let hot_blue = kelvin_to_linear_rgb(20000.0);
+
+        assert!(cool_red.red > cool_red.blue * 5.0);
+        assert!(solar.red > 0.8 && solar.green > 0.7 && solar.blue > 0.6);
+        assert!(hot_blue.blue > hot_blue.red);
     }
 }

@@ -366,3 +366,34 @@ fn camera_apply_transform_system(
 
     *transform = compute_camera_transform(&orbit);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn floating_origin_maps_focus_to_zero_and_camera_to_fixed_gpu_radius() {
+        let mut cam = OrbitCamera::default();
+        // Far away at TRAPPIST-1 (~40.66 ly) zoomed down to planetary close-up (50,000 km)
+        cam.focus_ly = DVec3::new(38.1, -4.2, -13.6);
+        cam.radius_ly = 50_000.0 * KM_IN_LY;
+
+        assert_eq!(cam.world_ly_to_gpu(cam.focus_ly), Vec3::ZERO);
+
+        let cam_gpu = cam.world_ly_to_gpu(cam.camera_pos_ly());
+        assert!((cam_gpu.length() - CAMERA_GPU_RADIUS).abs() < 1e-4);
+    }
+
+    #[test]
+    fn scale_span_covers_twelve_orders_of_magnitude_without_overflow() {
+        let mut cam = OrbitCamera::default();
+        for &r in &[MIN_RADIUS_LY, AU_IN_LY, 1.0, PC_IN_LY, MAX_RADIUS_LY] {
+            cam.radius_ly = r;
+            let k = cam.ly_to_gpu();
+            assert!(k.is_finite() && k > 0.0);
+            let test_pt = cam.focus_ly + DVec3::new(r, 0.0, 0.0);
+            let mapped = cam.world_ly_to_gpu(test_pt);
+            assert!((mapped.x - CAMERA_GPU_RADIUS).abs() < 1e-4);
+        }
+    }
+}
