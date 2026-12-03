@@ -91,8 +91,8 @@ fn vertex(in: StarVertexInput) -> StarVertexOutput {
         apparent_mag = encoded_absmag + 5.0 * (log2(dist_pc) / log2(10.0) - 1.0);
     }
 
-    let mag_norm = clamp((10.2 - apparent_mag) / 12.2, 0.0, 1.38);
-    if mag_norm <= 0.015 {
+    let raw_mag_norm = max((10.2 - apparent_mag) / 12.2, 0.0);
+    if raw_mag_norm <= 0.015 {
         out.clip_position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         out.uv = in.uv;
         out.color = vec3<f32>(0.0);
@@ -101,7 +101,15 @@ fn vertex(in: StarVertexInput) -> StarVertexOutput {
         return out;
     }
 
-    let px_radius = (1.7 + 38.0 * pow(mag_norm, 2.75)) * params.size_scale;
+    // Soft shoulder above 0.95: keeps normal stars identical while preventing ultra-close
+    // stars (< 0.2 ly) from inflating into an oversized disc before the 3D star rig takes over.
+    let mag_norm = select(
+        raw_mag_norm,
+        0.95 + 0.16 * tanh((raw_mag_norm - 0.95) * 1.4),
+        raw_mag_norm > 0.95
+    );
+
+    let px_radius = (1.7 + 36.0 * pow(mag_norm, 2.6)) * params.size_scale;
     let ndc_offset = (in.uv * px_radius * 2.0) / max(view.viewport.zw, vec2<f32>(1.0, 1.0));
 
     out.clip_position = vec4<f32>(
@@ -112,7 +120,7 @@ fn vertex(in: StarVertexInput) -> StarVertexOutput {
     );
     out.uv = in.uv;
     out.color = in.color.rgb;
-    out.hdr_gain = (0.24 + 10.5 * pow(mag_norm, 2.25)) * params.brightness * billboard_fade;
+    out.hdr_gain = (0.24 + 9.2 * pow(mag_norm, 2.2)) * params.brightness * billboard_fade;
     out.spike_strength = smoothstep(0.58, 0.98, mag_norm);
     return out;
 }
@@ -124,20 +132,22 @@ fn fragment(in: StarVertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
 
-    let edge_fade = smoothstep(1.0, 0.18, r);
+    // Quadratic smooth window guarantees zero hard circular edge even at high HDR gain
+    let edge = smoothstep(1.0, 0.10, r);
+    let edge_fade = edge * edge;
     let core = exp(-r * r * 54.0);
-    let inner_glow = exp(-r * 5.4);
-    let outer_halo = 0.20 / (1.0 + pow(r * 5.4, 2.25)) * edge_fade;
+    let inner_glow = exp(-r * 6.2) * edge_fade;
+    let outer_halo = 0.18 / (1.0 + pow(r * 5.8, 2.35)) * edge_fade;
 
     let ax = abs(in.uv.x);
     let ay = abs(in.uv.y);
-    let spike_h = exp(-ay * 36.0) * exp(-ax * 3.1);
-    let spike_v = exp(-ax * 36.0) * exp(-ay * 3.1);
-    let spikes = (spike_h + spike_v) * 0.38 * in.spike_strength * edge_fade;
+    let spike_h = exp(-ay * 38.0) * exp(-ax * 3.4);
+    let spike_v = exp(-ax * 38.0) * exp(-ay * 3.4);
+    let spikes = (spike_h + spike_v) * 0.36 * in.spike_strength * edge_fade;
 
     let white_core = vec3<f32>(1.0, 0.99, 0.97);
-    let spectral_halo = in.color * (inner_glow * 0.82 + outer_halo + spikes);
-    let final_rgb = (spectral_halo + mix(in.color, white_core, 0.80) * core * 1.7) * in.hdr_gain;
+    let spectral_halo = in.color * (inner_glow * 0.80 + outer_halo + spikes);
+    let final_rgb = (spectral_halo + mix(in.color, white_core, 0.80) * core * 1.65) * in.hdr_gain;
 
     // Premultiplied additive blending in Bevy PBR: alpha = 0.0 -> pure light addition
     return vec4<f32>(final_rgb, 0.0);
